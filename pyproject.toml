@@ -1,0 +1,21 @@
+[project]
+name = "study-agent"
+version = "0.1.0"
+description = "Ask questions about your study material, get answers with exact sources, and practise what you got wrong"
+requires-python = ">=3.12"
+dependencies = [
+    "google-genai==2.25.0",
+    "numpy>=2.0",
+    "pypdf>=6",
+    "streamlit>=1.50",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
