@@ -1,7 +1,9 @@
-"""The screen. Run with: uv run streamlit run app.py"""
+"""The screen. Run with: uv run streamlit run app.py --server.address localhost"""
 from __future__ import annotations
 
 import os
+import re
+import secrets
 from pathlib import Path
 
 import streamlit as st
@@ -14,6 +16,11 @@ from study_agent.store import Store
 
 ROOT = Path(__file__).parent
 SAMPLE = ROOT / "samples" / "how-rag-works.md"
+# Limits of the public site. The free Gemini quota is shared by all visitors.
+MAX_CHUNKS = 40        # in one uploaded file
+MAX_TEXT = 60_000      # characters in one uploaded file, with the names of the places
+USES_PER_LEARNER = 30  # a day
+USES_FOR_ALL = 300     # a day
 
 
 @st.cache_resource
@@ -21,8 +28,25 @@ def get_llm() -> Gemini:
     return Gemini()
 
 
+def is_public() -> bool:
+    """The public site has a database address. On your own computer there is none."""
+    return bool(os.environ.get("DATABASE_URL"))
+
+
 def get_store() -> Store:
-    return Store(ROOT / os.environ.get("STUDY_DB", "data/study.db"))
+    """On your computer: one file, one learner. On the public site every visitor is separate."""
+    if not is_public():
+        return Store(ROOT / os.environ.get("STUDY_DB", "data/memory.db"))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{22}", st.query_params.get("learner", "")):  # a new visitor gets a private link
+        st.query_params["learner"] = secrets.token_urlsafe(16)
+    return Store(os.environ["DATABASE_URL"], st.query_params["learner"])
+
+
+def may_use_model(store: Store) -> bool:
+    if not is_public() or store.use(USES_PER_LEARNER, USES_FOR_ALL):
+        return True
+    st.error("The daily limit of this free site is reached. Please come back tomorrow.")
+    return False
 
 
 def safe(text: str) -> str:
@@ -37,6 +61,12 @@ def add_material(store: Store, name: str, data: bytes) -> None:
         material = load(name, data)
         material_id = store.find_material(material)
         if material_id is None:
+            size = len(material.title) + sum(len(c.where + c.url + c.text) for c in material.chunks)
+            if is_public() and (len(material.chunks) > MAX_CHUNKS or size > MAX_TEXT):
+                raise MaterialError(f"This file is too long: {len(material.chunks)} passages, {size:,} characters. "
+                                    f"The public site takes up to {MAX_CHUNKS} passages and {MAX_TEXT:,} characters.")
+            if not may_use_model(store):
+                return
             with st.spinner(f"Reading {len(material.chunks)} passages (about a minute for every 100)"):
                 material_id = store.add_material(material, get_llm().embed([c.text for c in material.chunks]))
     except (MaterialError, LLMError) as error:
@@ -53,9 +83,9 @@ def show_source(place: str, url: str, quote: str) -> None:
 
 def ask_tab(store: Store, material_id: int) -> None:
     with st.form("ask"):
-        question = st.text_input("Your question about the material")
+        question = st.text_input("Your question about the material", max_chars=500)
         sent = st.form_submit_button("Ask", type="primary")
-    if sent and question.strip():
+    if sent and question.strip() and may_use_model(store):
         try:
             with st.spinner("Looking for the answer"):
                 st.session_state["answer"] = material_id, question, ask(get_llm(), store.chunks(material_id), question)
@@ -80,7 +110,7 @@ def practise_tab(store: Store, material_id: int) -> None:
     left, right = st.columns(2)
     language = left.selectbox("Question language", ["Hebrew", "English"])
     count = right.selectbox("Questions", [3, 4, 5], index=1)
-    if st.button("New quiz", type="primary"):
+    if st.button("New quiz", type="primary") and may_use_model(store):
         try:
             coach = Coach(get_llm(), store, material_id, count=count, language=language)
             with st.spinner("The coach is choosing what to practise"):
@@ -127,7 +157,8 @@ def progress_tab(store: Store, material_id: int) -> None:
     for item in progress["mistakes"]:
         st.markdown(f"- {safe(item['question'])} ({safe(item['topic'])})")
     if progress["mistakes"]:
-        st.caption("The next quiz will include at least one of these.")
+        st.caption("The next quiz will include at least one of these. A mistake closes when you answer a new question "
+                   "that is proved by the same sentence of the source.")
     elif not progress["known"]:
         st.caption("Answer a quiz to see your progress.")
 
@@ -151,10 +182,15 @@ def main() -> None:
         if materials:
             picker.selectbox("Material", list(materials), format_func=materials.get, key="material")
         st.caption("Material and questions are sent to Google Gemini. Do not add private documents.")
+        if is_public():
+            st.caption("The address of this page is your private link. Save it to return to your progress, "
+                       "and do not share it: whoever has it sees your material.")
     if not materials:
         st.write("Add a file, or start with the sample text.")
         return
     material_id = st.session_state["material"]
+    if material_id not in materials:  # never show an id that is not in this learner's own list
+        st.stop()
     tabs = st.tabs(["Ask", "Practise", "Progress"])
     for tab, show in zip(tabs, (ask_tab, practise_tab, progress_tab), strict=True):
         with tab:

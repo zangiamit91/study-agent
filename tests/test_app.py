@@ -1,4 +1,5 @@
 """Drives the real screen with the fake model."""
+import os
 from pathlib import Path
 
 import pytest
@@ -16,11 +17,12 @@ APP = str(Path(__file__).parent.parent / "app.py")
 def app(tmp_path, monkeypatch):
     import streamlit as st
     st.cache_resource.clear()
+    monkeypatch.setenv("DATABASE_URL", "")  # never the real site, also when .env has its address
     monkeypatch.setenv("STUDY_DB", str(tmp_path / "app.db"))
 
     def submit(results):
         passage = results[0][1]["passages"][0]
-        quote = " ".join(passage["text"].split()[:8])
+        quote = passage["text"].split(".")[0]  # the first sentence
         return quiz(*[question(passage=passage["passage"], quote=quote, question=f"Question {i}?") for i in range(4)])
 
     fake = FakeLLM({"found": False, "answer": "", "citations": []},
@@ -73,3 +75,61 @@ def test_each_material_keeps_its_quiz_and_answers(app, tmp_path):
     app.selectbox(key="material").set_value(1).run()
     assert not app.exception and app.radio[0].key == "choice-1"
     assert app.radio[0].value == 2 and app.radio[0].disabled
+
+
+# ---- the public site
+@pytest.fixture(params=["sqlite", "postgres"])
+def public(app, request, tmp_path, monkeypatch):
+    """A function that opens the public site: with no link (a new visitor) or with a learner's private link."""
+    address = str(tmp_path / "public.db")
+    if request.param == "postgres":
+        address = os.environ.get("TEST_DATABASE_URL") or pytest.skip("TEST_DATABASE_URL is not set")
+    monkeypatch.setenv("DATABASE_URL", address)
+
+    def visit(learner=None):
+        page = AppTest.from_file(APP, default_timeout=30)
+        if learner:
+            page.query_params["learner"] = learner
+        return page.run()
+    return visit
+
+
+def link(page):
+    value = page.query_params["learner"]
+    return value[0] if isinstance(value, list) else value
+
+
+def test_visitors_are_separate_and_the_link_brings_back_the_progress(public):
+    one, two = public(), public()
+    assert not one.exception and len(link(one)) >= 20 and link(one) != link(two)
+    button(one, "Add the sample text").click().run()
+    button(one, "New quiz").click().run()
+    assert not one.exception and len(one.radio) == 4
+    one.radio[0].set_value(0).run()
+    next(b for b in one.button if (b.key or "").startswith("check-")).click().run()
+    assert not one.exception
+
+    two.run()
+    assert not two.exception and not two.metric and "Add a file" in two.markdown[-1].value
+    back = public(link(one))
+    assert not back.exception and [m.value for m in back.metric] == [m.value for m in one.metric] != ["0", "0"]
+
+
+@pytest.mark.parametrize("made_up", ["me", "a" * 30, "a" * 21 + "\0"])
+def test_a_made_up_link_is_replaced(public, made_up):
+    page = public(made_up)
+    assert not page.exception and link(page) != made_up
+
+
+def test_public_limits(public, monkeypatch):
+    page = public()
+    many = "\n\n".join(f"# Part {i}\n\nSentence number {i} is here." for i in range(41))
+    long_heading = "# " + "word " * 20_000 + "\n\nOne sentence."
+    for text in (many, long_heading):
+        page.file_uploader[0].upload("big.md", text.encode(), "text/markdown").run()
+        button(page, "Add this file").click().run()
+        assert "too long" in page.error[0].value
+
+    monkeypatch.setattr(Store, "use", lambda *_: False)
+    button(page, "Add the sample text").click().run()
+    assert "daily limit" in page.error[0].value and not page.metric

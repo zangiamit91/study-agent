@@ -79,6 +79,11 @@ def find_quote(quote: str, text: str) -> str:
     return ""
 
 
+def is_one_sentence(text: str) -> bool:
+    text = text.strip("\u2026 ")
+    return all(m.end() == len(text) for m in SENTENCE_END.finditer(text))
+
+
 def _sentence(text: str, start: int, end: int) -> str:
     """Widen to whole sentences. Speech often has no full stops, so stop after CONTEXT characters."""
     left = max((m.end() for m in SENTENCE_END.finditer(text) if m.end() <= start), default=0)
