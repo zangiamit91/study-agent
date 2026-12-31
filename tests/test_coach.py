@@ -52,6 +52,12 @@ def test_bad_quiz_is_sent_back_and_fixed(store, bad):
     assert llm.replies[-1][0][1]["problems"]
 
 
+def test_a_copied_english_sentence_among_hebrew_options_is_sent_back(store):
+    hebrew = ["מגבלת צעדים", "עוד טוקנים", "מפתח חדש"]
+    _, llm = run(store, [SEARCH, quiz(question(options=["A number of steps stops it", *hebrew])), quiz(question(options=["RAG", *hebrew]))])
+    assert "language" in llm.replies[-1][0][1]["problems"][0]
+
+
 def test_passage_must_be_read_first(store):
     _, llm = run(store, [quiz(question()), SEARCH, quiz(question())])
     assert "search_material" in llm.replies[0][0][1]["problems"][0]

@@ -19,6 +19,7 @@ Work like this:
 4. Call submit_quiz. If it reports problems, fix them and submit again.
 Rules:
 - Ask only about facts written in the passages. Test understanding, not wording. One option is clearly correct.
+- All 4 options are in the language of the question. Do not copy a sentence of the source as an option: translate it.
 - To review a mistake, write a NEW question that is proved by the same source_sentence: use the mistake's passage,
   copy the whole source_sentence as the quote, and put the mistake id in review_of. Ask from another side (a small
   example, a reason, a result), so that remembering the old answer is not enough.
@@ -136,6 +137,8 @@ class Coach:
             passage = self.seen.get(q["passage"]) if type(q.get("passage")) is int else None
             if len(raw) != 4 or len(options) != 4:
                 problems.append(f"question {number}: needs 4 different options")
+            elif _mixed_languages(raw):
+                problems.append(f"question {number}: write all 4 options in the language of the question, translate copied sentences")
             if type(q.get("correct")) is not int or not 0 <= q["correct"] <= 3:
                 problems.append(f"question {number}: correct must be 0 to 3")
             if not all(isinstance(q.get(key), str) and q[key].strip() for key in ("topic", "question", "explanation")):
@@ -170,6 +173,12 @@ class Coach:
                 **q, "chunk_id": q["passage"], "quote": find_quote(q["quote"], self.seen[q["passage"]]["text"]), "options": options, "correct": options.index(right)}))
         self.log.append(f"Wrote {len(ids)} questions, every quote checked against the source")
         return {"reason": str(quiz.get("reason") or ""), "question_ids": ids}
+
+
+def _mixed_languages(options: list[str]) -> bool:
+    """A foreign sentence among Hebrew options gives the answer away. Short terms such as "RAG" are fine."""
+    hebrew = [any("\u05d0" <= letter <= "\u05ea" for letter in option) for option in options]
+    return any(hebrew) and any(not is_hebrew and len(option.split()) > 3 for is_hebrew, option in zip(hebrew, options))
 
 
 def _same_idea(q: dict, mistake: dict, passage: dict | None) -> bool:

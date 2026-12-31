@@ -1,5 +1,7 @@
 # Put the app online
 
+Live address: https://study-agent-quiz.streamlit.app
+
 The site runs on [Streamlit Community Cloud](https://share.streamlit.io). The data is in a [Neon](https://neon.tech) Postgres database, because the server may lose its local files when it restarts. Both have a free plan.
 
 ## Before you start
